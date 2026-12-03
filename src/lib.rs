@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-virtual-desktop: virtual desktop component model.
 //!
 //! Real implementation: desktops, events, validation, deterministic storage.
