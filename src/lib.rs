@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-virtual-desktop — virtual desktop inventory.
 //!
 //! Parses `wmctrl -d` (desktop list) and `xprop` EWMH props
