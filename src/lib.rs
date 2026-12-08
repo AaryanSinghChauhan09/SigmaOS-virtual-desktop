@@ -68,7 +68,9 @@ pub fn parse_net_desktops(xprop: &str) -> (Option<u32>, Option<u32>, Vec<String>
             cur = v.trim().parse().ok();
         } else if let Some(v) = line.strip_prefix("_NET_DESKTOP_NAMES(UTF8_STRING) = ") {
             // value may span continuation lines; each line is one desktop name
-            let mut parts: Vec<&str> = vec![v];
+            // xprop escapes embedded newlines as literal "\n" inside the value
+            let v = v.replace("\\n", "\n");
+            let mut parts: Vec<&str> = vec![v.as_str()];
             while let Some(&next) = lines.peek() {
                 if next.contains(" = ") || next.trim().is_empty() {
                     break;
@@ -76,22 +78,34 @@ pub fn parse_net_desktops(xprop: &str) -> (Option<u32>, Option<u32>, Vec<String>
                 parts.push(next.trim());
                 lines.next();
             }
-            names = parts
+            let flat: Vec<String> = parts
+                .iter()
+                .flat_map(|p| {
+                    p.split('\n')
+                        .flat_map(|s| s.split("\", \""))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            names = flat
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
                     let s = s.trim();
-                    if i == 0 {
+                    let base = if i == 0 {
                         // strip "0x...  " prefix if present
                         s.split_whitespace()
                             .skip_while(|t| t.starts_with("0x"))
                             .collect::<Vec<_>>()
                             .join(" ")
-                            .trim_matches('"')
-                            .to_string()
                     } else {
-                        s.trim_matches('"').to_string()
-                    }
+                        s.to_string()
+                    };
+                    base.trim_matches(|c| c == '"' || c == ',')
+                        .trim()
+                        .to_string()
                 })
                 .collect();
         }
