@@ -1,240 +1,163 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-virtual-desktop: virtual desktop component model.
+//! SigmaOS-virtual-desktop — virtual desktop inventory.
 //!
-//! Real implementation: desktops, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses `wmctrl -d` (desktop list) and `xprop` EWMH props
+//! (_NET_DESKTOP_NAMES, _NET_CURRENT_DESKTOP, _NET_NUMBER_OF_DESKTOPS)
+//! for desktop count, names, and current index.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One virtual desktop.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Desktop {
-    pub id: String,
+    pub index: u32,
     pub name: String,
-    pub kind: String,
-    pub detail: String,
+    pub current: bool,
+    pub geometry: (i32, i32, u32, u32),
+    pub viewport: (i32, i32),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum VirtualDesktopError {
-    EmptyDesktopName,
-    DuplicateDesktop(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for VirtualDesktopError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyDesktopName => write!(f, "desktop name must not be empty"),
-            Self::DuplicateDesktop(id) => write!(f, "duplicate desktop {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for VirtualDesktopError {}
-
-pub struct VirtualDesktop {
-    pub name: String,
-    desktops: BTreeMap<String, Desktop>,
-    events: BTreeMap<String, Event>,
-}
-
-impl VirtualDesktop {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            desktops: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_desktop(&mut self, item: Desktop) -> Result<(), VirtualDesktopError> {
-        if item.name.trim().is_empty() {
-            return Err(VirtualDesktopError::EmptyDesktopName);
-        }
-        let id = item.id.clone();
-        if self.desktops.contains_key(&id) {
-            return Err(VirtualDesktopError::DuplicateDesktop(id.clone()));
-        }
-        self.desktops.insert(id, item);
-        Ok(())
-    }
-
-    pub fn desktop_count(&self) -> usize {
-        self.desktops.len()
-    }
-
-    pub fn get_desktop(&self, id: &str) -> Option<&Desktop> {
-        self.desktops.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), VirtualDesktopError> {
-        if event.subject.trim().is_empty() {
-            return Err(VirtualDesktopError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn desktops(&self) -> impl Iterator<Item = &Desktop> {
-        self.desktops.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.desktops.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, VirtualDesktopError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(VirtualDesktopError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || VirtualDesktopError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_desktop(Desktop {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Parse `wmctrl -d` line.
+/// "0  * DG: 1920x1080  VP: 0,0  WA: 0,0 1920x1080  Workspace 1"
+pub fn parse_wmctrl_d(text: &str) -> Vec<Desktop> {
+    text.lines()
+        .filter_map(|l| {
+            let t = l.trim();
+            let mut it = t.split_whitespace();
+            let index: u32 = it.next()?.parse().ok()?;
+            let current = it.next()? == "*";
+            if it.next()? != "DG:" {
+                return None;
             }
+            let (w, _h) = it.next()?.split_once('x')?;
+            if it.next()? != "VP:" {
+                return None;
+            }
+            let (vx, vy) = it.next()?.split_once(',')?;
+            if it.next()? != "WA:" {
+                return None;
+            }
+            let _wa = it.next()?;
+            let wa_geo = it.next()?;
+            let (_aw, ah) = wa_geo.split_once('x')?;
+            let name = it.collect::<Vec<_>>().join(" ");
+            Some(Desktop {
+                index,
+                name,
+                current,
+                geometry: (
+                    vx.parse().ok()?,
+                    vy.parse().ok()?,
+                    w.parse().ok()?,
+                    ah.parse().ok()?,
+                ),
+                viewport: (0, 0),
+            })
+        })
+        .collect()
+}
+
+/// Parse `xprop` output for _NET props.
+pub fn parse_net_desktops(xprop: &str) -> (Option<u32>, Option<u32>, Vec<String>) {
+    // returns (number_of_desktops, current_desktop, names)
+    let mut n = None;
+    let mut cur = None;
+    let mut names = Vec::new();
+    let mut lines = xprop.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some(v) = line.strip_prefix("_NET_NUMBER_OF_DESKTOPS(CARDINAL) = ") {
+            n = v.trim().parse().ok();
+        } else if let Some(v) = line.strip_prefix("_NET_CURRENT_DESKTOP(CARDINAL) = ") {
+            cur = v.trim().parse().ok();
+        } else if let Some(v) = line.strip_prefix("_NET_DESKTOP_NAMES(UTF8_STRING) = ") {
+            // value may span continuation lines; each line is one desktop name
+            let mut parts: Vec<&str> = vec![v];
+            while let Some(&next) = lines.peek() {
+                if next.contains(" = ") || next.trim().is_empty() {
+                    break;
+                }
+                parts.push(next.trim());
+                lines.next();
+            }
+            names = parts
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let s = s.trim();
+                    if i == 0 {
+                        // strip "0x...  " prefix if present
+                        s.split_whitespace()
+                            .skip_while(|t| t.starts_with("0x"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .trim_matches('"')
+                            .to_string()
+                    } else {
+                        s.trim_matches('"').to_string()
+                    }
+                })
+                .collect();
         }
-        Ok(store)
     }
+    (n, cur, names)
+}
+
+/// Live wmctrl desktops.
+pub fn live_desktops() -> Vec<Desktop> {
+    let Ok(out) = std::process::Command::new("wmctrl").args(["-d"]).output() else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    parse_wmctrl_d(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Live EWMH props via xprop on root.
+pub fn live_net() -> (Option<u32>, Option<u32>, Vec<String>) {
+    let Ok(out) = std::process::Command::new("xprop")
+        .args([
+            "-root",
+            "_NET_NUMBER_OF_DESKTOPS",
+            "_NET_CURRENT_DESKTOP",
+            "_NET_DESKTOP_NAMES",
+        ])
+        .output()
+    else {
+        return (None, None, vec![]);
+    };
+    if !out.status.success() {
+        return (None, None, vec![]);
+    }
+    parse_net_desktops(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Current desktop index (from wmctrl list).
+pub fn current_index(desktops: &[Desktop]) -> Option<u32> {
+    desktops.iter().find(|d| d.current).map(|d| d.index)
+}
+
+/// Desktop switching plan: wmctrl -s <idx>.
+pub fn switch_cmd(index: u32) -> Vec<String> {
+    vec!["wmctrl".into(), "-s".into(), index.to_string()]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_desktop(id: &str, name: &str) -> Desktop {
-        Desktop {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_d_line() {
+        let t = "0  * DG: 1920x1080  VP: 0,0  WA: 0,0 1920x1080  Workspace 1\n1  - DG: 1920x1080  VP: 0,0  WA: 0,0 1920x1080  Work\n";
+        let v = parse_wmctrl_d(t);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].current);
+        assert_eq!(v[0].name, "Workspace 1");
     }
 
     #[test]
-    fn test_create() {
-        let m = VirtualDesktop::new("VirtualDesktop");
-        assert_eq!(m.name, "VirtualDesktop");
-        assert_eq!(m.desktop_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_desktop() {
-        let mut m = VirtualDesktop::new("VirtualDesktop");
-        m.add_desktop(sample_desktop("a1", "Alpha")).unwrap();
-        assert_eq!(m.desktop_count(), 1);
-        assert!(m.get_desktop("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = VirtualDesktop::new("VirtualDesktop");
-        assert!(m.add_desktop(sample_desktop("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = VirtualDesktop::new("VirtualDesktop");
-        m.add_desktop(sample_desktop("x", "One")).unwrap();
-        assert!(m.add_desktop(sample_desktop("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = VirtualDesktop::new("VirtualDesktop");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn parse_net() {
+        let t = "_NET_NUMBER_OF_DESKTOPS(CARDINAL) = 2\n_NET_CURRENT_DESKTOP(CARDINAL) = 0\n_NET_DESKTOP_NAMES(UTF8_STRING) = Workspace 1\nWorkspace 2\n";
+        let (n, c, names) = parse_net_desktops(t);
+        assert_eq!(n, Some(2));
+        assert_eq!(c, Some(0));
+        assert_eq!(names.len(), 2);
     }
 }

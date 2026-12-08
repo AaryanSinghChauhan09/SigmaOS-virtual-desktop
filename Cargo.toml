@@ -8,3 +8,7 @@ description = "SigmaOS virtual-desktop component - desktop"
 [lib]
 name = "virtual_desktop"
 path = "src/lib.rs"
+
+[[bin]]
+name = "SigmaOS-virtual-desktop"
+path = "src/main.rs"
