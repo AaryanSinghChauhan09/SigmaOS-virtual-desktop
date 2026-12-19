@@ -1,6 +1,6 @@
 ---
 name: sigmaos-virtual-desktop-maintenance
-description: Maintain SigmaOS-virtual-desktop (system): virtual desktop
+description: "Maintain SigmaOS-virtual-desktop (system): virtual desktop"
 ---
 
 # SigmaOS-virtual-desktop Maintenance & Parity Skill
