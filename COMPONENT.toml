@@ -7,7 +7,7 @@ description = "virtual desktop"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-virtual-desktop", "sigmaos-virtual-desktop"]
 depends_on = []
 
 [maturity]
