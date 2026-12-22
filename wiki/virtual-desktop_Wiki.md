@@ -4,7 +4,7 @@ virtual desktop
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `SigmaOS-virtual-desktop`, `sigmaos-virtual-desktop`
 - **Maturity:** Implemented
 - **Language:** rust
 
